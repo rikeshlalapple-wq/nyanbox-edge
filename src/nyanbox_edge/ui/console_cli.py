@@ -11,6 +11,7 @@ import subprocess
 import time
 
 from rich.console import Console
+from rich.markup import escape
 from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
@@ -280,7 +281,7 @@ def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
             f"BSSIDs: [bold yellow]{data['unique_bssids']}[/bold yellow]  |  "
             f"Hidden: [bold red]{data['hidden_pct']:.1f}%[/bold red]  |  "
             f"Batches: [bold magenta]{data['batches']}[/bold magenta]\n"
-            f"[bold white]Current Link:[/bold white] [cyan]{link_status}[/cyan]",
+            f"[bold white]Current Link:[/bold white] [cyan]{escape(link_status)}[/cyan]",
             border_style="cyan",
         )
     )
