@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nyanbox-edge"
+version = "1.0.1"
+description = "NyanBox-Edge distributed RF telemetry buffer, Tailscale ingester, and Rich TUI"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "rich>=13.0",
+]
+
+[project.scripts]
+nyanbox-ingest = "nyanbox_edge.core.ingest:main"
+nyanbox-tui = "nyanbox_edge.ui.console_cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
