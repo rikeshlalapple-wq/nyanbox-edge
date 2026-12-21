@@ -3,8 +3,11 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
 import time
 
 from rich.console import Console
@@ -12,6 +15,12 @@ from rich.layout import Layout
 from rich.live import Live
 from rich.panel import Panel
 from rich.table import Table
+
+HIDDEN_SENTINELS = ("", "<hidden>", "hidden", "<none>")
+
+
+def _is_hidden_ssid(ssid: str | None) -> bool:
+    return (ssid or "").strip().lower() in HIDDEN_SENTINELS
 
 
 def _mask_bssid(bssid: str | None, redact: bool) -> str:
@@ -24,7 +33,7 @@ def _mask_bssid(bssid: str | None, redact: bool) -> str:
 
 def _mask_ssid(ssid: str | None, redact: bool) -> str:
     val = (ssid or "").strip()
-    if not val:
+    if _is_hidden_ssid(val):
         return "<hidden>"
     if not redact:
         return val
@@ -35,6 +44,60 @@ def _mask_ssid(ssid: str | None, redact: bool) -> str:
 def _mask_caps(caps: str | None, redact: bool) -> str:
     val = (caps or "").strip() or "<none>"
     return "caps:redacted" if redact else val
+
+
+def _fetch_link_status(redact: bool = False) -> str:
+    parts: list[str] = []
+
+    if shutil.which("tailscale"):
+        try:
+            proc = subprocess.run(
+                ["tailscale", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                payload = json.loads(proc.stdout)
+                self_node = payload.get("Self") or {}
+                self_name = self_node.get("HostName") or "local"
+                peers = payload.get("Peer") or {}
+                online_labels: list[str] = []
+                for p in peers.values():
+                    if not p.get("Online"):
+                        continue
+                    host = (p.get("HostName") or "").strip() or "peer"
+                    ips = p.get("TailscaleIPs") or []
+                    ip_tail = ips[0].split(".")[-1] if ips and "." in ips[0] else ""
+                    label = f"{host}(.{ip_tail})" if ip_tail else host
+                    online_labels.append(label)
+                peer_summary = ", ".join(online_labels[:3]) if online_labels else "none-online"
+                parts.append(f"TS:{self_name}->[{peer_summary}]")
+        except Exception:
+            parts.append("TS:err")
+
+    if shutil.which("nmcli"):
+        try:
+            proc = subprocess.run(
+                ["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "dev", "wifi"],
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    if line.startswith("yes:"):
+                        _, ssid, signal = (line.split(":", 2) + ["", ""])[:3]
+                        label = _mask_ssid(ssid, redact)
+                        sig_text = f" {signal}%" if signal else ""
+                        parts.append(f"Wi-Fi:{label}{sig_text}")
+                        break
+        except Exception:
+            pass
+
+    return "  |  ".join(parts) if parts else "Link:local-only"
 
 
 def _fetch_telemetry(vault_path: Path) -> dict[str, object]:
@@ -48,7 +111,9 @@ def _fetch_telemetry(vault_path: Path) -> dict[str, object]:
             """
             SELECT COUNT(*)
             FROM wifi_scans
-            WHERE ssid IS NULL OR TRIM(ssid) = '' OR LOWER(TRIM(ssid)) = '<hidden>'
+            WHERE ssid IS NULL
+               OR TRIM(ssid) = ''
+               OR LOWER(TRIM(ssid)) IN ('<hidden>', 'hidden', '<none>')
             """
         ).fetchone()[0]
         batches = conn.execute("SELECT COUNT(*) FROM sync_ledger").fetchone()[0]
@@ -83,7 +148,7 @@ def _fetch_telemetry(vault_path: Path) -> dict[str, object]:
             FROM wifi_scans
             WHERE ssid IS NOT NULL
               AND TRIM(ssid) != ''
-              AND LOWER(TRIM(ssid)) != '<hidden>'
+              AND LOWER(TRIM(ssid)) NOT IN ('<hidden>', 'hidden', '<none>')
             GROUP BY ssid
             HAVING COUNT(DISTINCT bssid) > 1
             ORDER BY bssid_count DESC, peak_rssi DESC
@@ -100,7 +165,7 @@ def _fetch_telemetry(vault_path: Path) -> dict[str, object]:
             FROM wifi_scans
             WHERE ssid IS NOT NULL
               AND TRIM(ssid) != ''
-              AND LOWER(TRIM(ssid)) != '<hidden>'
+              AND LOWER(TRIM(ssid)) NOT IN ('<hidden>', 'hidden', '<none>')
             GROUP BY ssid
             HAVING COUNT(DISTINCT COALESCE(capabilities, '')) > 1
             ORDER BY cap_variants DESC, bssid_count DESC
@@ -190,10 +255,11 @@ def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False)
 
 def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
     data = _fetch_telemetry(vault_path)
+    link_status = _fetch_link_status(redact=redact)
 
     layout = Layout()
     layout.split_column(
-        Layout(name="header", size=3),
+        Layout(name="header", size=4),
         Layout(name="body"),
         Layout(name="footer", size=10),
     )
@@ -213,7 +279,8 @@ def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
             f"Rows: [bold green]{data['total_rows']}[/bold green]  |  "
             f"BSSIDs: [bold yellow]{data['unique_bssids']}[/bold yellow]  |  "
             f"Hidden: [bold red]{data['hidden_pct']:.1f}%[/bold red]  |  "
-            f"Batches: [bold magenta]{data['batches']}[/bold magenta]",
+            f"Batches: [bold magenta]{data['batches']}[/bold magenta]\n"
+            f"[bold white]Current Link:[/bold white] [cyan]{link_status}[/cyan]",
             border_style="cyan",
         )
     )
