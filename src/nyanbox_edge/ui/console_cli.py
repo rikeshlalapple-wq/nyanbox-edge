@@ -47,6 +47,36 @@ def _mask_caps(caps: str | None, redact: bool) -> str:
     return "caps:redacted" if redact else val
 
 
+
+DEFAULT_ALIASES_PATH = Path("data/device_aliases.json")
+
+
+def _load_device_aliases(path: Path = DEFAULT_ALIASES_PATH) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        import json
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in raw.items()
+            if str(k).strip() and str(v).strip()
+        }
+    except Exception:
+        return {}
+
+
+def _apply_alias(value: str, aliases: dict[str, str], enabled: bool) -> str:
+    if not enabled or not aliases or not value:
+        return value
+    key = value.strip().lower()
+    label = aliases.get(key)
+    if not label:
+        return value
+    return f"{value} ({label})"
+
 def _fetch_link_status(redact: bool = False) -> str:
     parts: list[str] = []
 
@@ -202,6 +232,8 @@ def _fetch_telemetry(vault_path: Path) -> dict[str, object]:
 
 def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False) -> Path:
     data = _fetch_telemetry(vault_path)
+    aliases = aliases if aliases is not None else (_load_device_aliases() if show_aliases else {})
+    aliases = aliases if aliases is not None else (_load_device_aliases() if show_aliases else {})
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
@@ -222,7 +254,7 @@ def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False)
             writer.writerow(
                 [
                     "strongest_ap",
-                    _mask_bssid(bssid, redact),
+                    _apply_alias(_apply_alias(_mask_bssid(bssid, redact), aliases, show_aliases), aliases, show_aliases),
                     rssi,
                     ch,
                     "",
@@ -233,7 +265,7 @@ def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False)
             writer.writerow(
                 [
                     "anomaly_multi_bssid",
-                    _mask_ssid(ssid, redact),
+                    _apply_alias(_apply_alias(_mask_ssid(ssid, redact), aliases, show_aliases), aliases, show_aliases),
                     bssid_count,
                     peak_rssi,
                     "",
@@ -244,7 +276,7 @@ def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False)
             writer.writerow(
                 [
                     "anomaly_cap_shift",
-                    _mask_ssid(ssid, redact),
+                    _apply_alias(_apply_alias(_mask_ssid(ssid, redact), aliases, show_aliases), aliases, show_aliases),
                     cap_variants,
                     bssid_count,
                     "",
@@ -254,7 +286,7 @@ def export_csv_report(vault_path: Path, output_path: Path, redact: bool = False)
     return output_path
 
 
-def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
+def build_dashboard(vault_path: Path, redact: bool = False, aliases: dict[str, str] | None = None, show_aliases: bool = False) -> Layout:
     data = _fetch_telemetry(vault_path)
     link_status = _fetch_link_status(redact=redact)
 
@@ -306,8 +338,8 @@ def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
         ap_table.add_row(
             str(rssi),
             str(ch),
-            _mask_bssid(bssid, redact),
-            _mask_ssid(ssid, redact),
+            _apply_alias(_apply_alias(_mask_bssid(bssid, redact), aliases, show_aliases), aliases, show_aliases),
+            _apply_alias(_apply_alias(_mask_ssid(ssid, redact), aliases, show_aliases), aliases, show_aliases),
         )
     layout["strongest"].update(Panel(ap_table, border_style="green"))
 
@@ -317,10 +349,10 @@ def build_dashboard(vault_path: Path, redact: bool = False) -> Layout:
     anom_table.add_column("Detail", style="red")
     added = 0
     for ssid, bssid_count, chans, _peak in data["multi_bssid_ssids"]:
-        anom_table.add_row("MULTI-BSSID", _mask_ssid(ssid, redact), f"{bssid_count} APs ch[{chans}]")
+        anom_table.add_row("MULTI-BSSID", _apply_alias(_apply_alias(_mask_ssid(ssid, redact), aliases, show_aliases), aliases, show_aliases), f"{bssid_count} APs ch[{chans}]")
         added += 1
     for ssid, cap_variants, bssid_count in data["cap_shifts"]:
-        anom_table.add_row("CAP-SHIFT", _mask_ssid(ssid, redact), f"{cap_variants} variants / {bssid_count} APs")
+        anom_table.add_row("CAP-SHIFT", _apply_alias(_apply_alias(_mask_ssid(ssid, redact), aliases, show_aliases), aliases, show_aliases), f"{cap_variants} variants / {bssid_count} APs")
         added += 1
     if added == 0:
         anom_table.add_row("CLEAN", "-", "No anomalies flagged")
@@ -348,6 +380,7 @@ def main() -> None:
     parser.add_argument("--refresh", type=float, default=5.0)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--redact", action="store_true", help="Mask SSIDs and BSSIDs")
+    parser.add_argument("--aliases", action="store_true", help="Overlay local labels from data/device_aliases.json alongside --redact")
     parser.add_argument(
         "--export-csv",
         type=Path,
@@ -364,17 +397,17 @@ def main() -> None:
 
     console = Console()
     if args.once:
-        console.print(build_dashboard(args.vault, redact=args.redact))
+        console.print(build_dashboard(args.vault, redact=args.redact, aliases=_load_device_aliases() if args.aliases else {}, show_aliases=args.aliases))
         return
 
     with Live(
-        build_dashboard(args.vault, redact=args.redact),
+        build_dashboard(args.vault, redact=args.redact, aliases=_load_device_aliases() if args.aliases else {}, show_aliases=args.aliases),
         console=console,
         refresh_per_second=1,
     ) as live:
         while True:
             time.sleep(args.refresh)
-            live.update(build_dashboard(args.vault, redact=args.redact))
+            live.update(build_dashboard(args.vault, redact=args.redact, aliases=_load_device_aliases() if args.aliases else {}, show_aliases=args.aliases))
 
 
 if __name__ == "__main__":
